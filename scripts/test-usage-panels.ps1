@@ -271,10 +271,14 @@ internal static class UsagePanelsRegression
             object style = Get(settings, "Style"); Set(style, "Scale", 1d / .85d);
             object credits = Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo", true), true);
             Set(credits, "AvailableCount", 2); Set(credits, "EarliestGranted", grants[index]); Set(credits, "EarliestExpiry", expiries[index]);
+            Set(credits, "FetchedAt", now);
             Color track = ColorTranslator.FromHtml((string)Get(style, "Track"));
             Color progress = ColorTranslator.FromHtml((string)Get(style, progressColors[index]));
             Color card = ColorTranslator.FromHtml((string)Get(style, "CardBackground"));
             bool validLifetime = grants[index].HasValue && expiries[index].HasValue && expiries[index].Value > grants[index].Value;
+            // A credit whose expiry already passed is not shown as a balance:
+            // the card falls back to its unavailable placeholder.
+            bool placeholder = expiries[index].HasValue && expiries[index].Value <= now;
             int trackX = lines == "1" ? 476 : 10;
             int trackY = lines == "1" ? 31 : 99;
             int trackWidth = lines == "1" ? 214 : 232;
@@ -291,11 +295,11 @@ internal static class UsagePanelsRegression
                         if (pixel.ToArgb() == progress.ToArgb()) filled++;
                         else if (pixel.ToArgb() != track.ToArgb()) blended++;
                     }
-                    double fraction = !validLifetime ? 0 : mode == "remaining" ? 1 - usedFractions[index] : usedFractions[index];
+                    double fraction = placeholder || !validLifetime ? 0 : mode == "remaining" ? 1 - usedFractions[index] : usedFractions[index];
                     Check(blended <= 2, "Wrong credit lifetime percentage color: " + names[index] + "," + mode + "; blended=" + blended);
                     Check(Math.Abs(filled - fraction * trackWidth) <= 2, "Wrong credit lifetime direction or length: " + names[index] + "," + mode + "," + language + "," + lines + "," + dpi + "; filled=" + filled);
                     Color background = bitmap.GetPixel((int)((trackX - 5f) * factor), (int)((trackY - 10f) * factor));
-                    bool urgent = expiries[index].HasValue && expiries[index].Value <= now.AddDays(3);
+                    bool urgent = !placeholder && expiries[index].HasValue && expiries[index].Value <= now.AddDays(3);
                     Check((background.ToArgb() != card.ToArgb()) == urgent, "Credit card tint must depend only on the three-day expiry threshold: " + names[index] + "," + mode);
                     if (language == "zh-CN" && dpi == 192 && (index == 0 || index == 10 || index == 11 || index == 16 || index == 17))
                     {

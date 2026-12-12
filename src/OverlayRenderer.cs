@@ -148,7 +148,7 @@ namespace CodexRateMonitorNative
         public static Bitmap CreateBitmap(MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, string status, int dpi)
         {
-            bool showCredits = settings.ShowResetCredits && credits != null && credits.AvailableCount > 0;
+            bool showCredits = settings.ShowResetCredits;
             Size size = GetSnapshotPixelSize(settings, snapshot, showCredits, dpi);
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
             try
@@ -165,7 +165,7 @@ namespace CodexRateMonitorNative
 
         private bool ShowCreditsBadge
         {
-            get { return settings.ShowResetCredits && resetCredits != null && resetCredits.AvailableCount > 0; }
+            get { return settings.ShowResetCredits; }
         }
 
         public static void Paint(Graphics graphics, MonitorSettings settings,
@@ -331,10 +331,11 @@ namespace CodexRateMonitorNative
         }
 
         // Third card: rate-limit reset credits (READ-ONLY display; the app
-        // never redeems credits). Shows the available count, the earliest
-        // expiry among available credits, and a thin lifetime bar that follows
-        // the selected remaining/used display mode and percentage colors.
-        // Text keeps its normal palette; expiry within 3 days tints the card.
+        // never redeems credits). The card exists whenever the query is
+        // enabled; a missing, zero, stale or expired balance is a state of the
+        // card rather than a reason to remove it, so the overlay never resizes
+        // because a lookup failed. Fresh balances keep the normal palette and
+        // expiry within 3 days tints the card.
         private void DrawCreditsCard(
             Graphics g,
             RectangleF bounds,
@@ -344,13 +345,17 @@ namespace CodexRateMonitorNative
             Color track)
         {
             ResetCreditsInfo info = resetCredits;
-            if (info == null)
-                return;
+            CreditsStatus status = CreditsFreshness.Status(
+                info, DateTime.Now, settings.ResetCreditsSeconds);
+            bool placeholder = status == CreditsStatus.Unknown ||
+                status == CreditsStatus.Expired;
 
             float cardRadius = Math.Max(0, (float)settings.Style.CornerRadius - 3f);
 
             // Card urgency uses absolute time independently of the lifetime bar.
-            double daysLeft = info.EarliestExpiry.HasValue
+            // A zero balance has nothing to expire, so it never tints.
+            double daysLeft = !placeholder && info.AvailableCount > 0 &&
+                info.EarliestExpiry.HasValue
                 ? (info.EarliestExpiry.Value - DateTime.Now).TotalDays
                 : 99d;
             Color cardFill = card;
@@ -367,12 +372,28 @@ namespace CodexRateMonitorNative
             using (GraphicsPath path = DrawingHelpers.RoundRect(bounds, cardRadius))
                 g.FillPath(brush, path);
 
-            string count = string.Format(CultureInfo.InvariantCulture,
-                I18n.Translate("CreditsBadge", settings.Language),
-                info.AvailableCount.ToString(CultureInfo.InvariantCulture));
-            string expiry = string.Format(CultureInfo.InvariantCulture,
-                I18n.Translate("CreditsExpire", settings.Language),
-                info.FormatEarliestExpiry());
+            string count;
+            string expiry;
+            if (placeholder)
+            {
+                count = I18n.Translate("TrayCreditsTitle", settings.Language);
+                expiry = I18n.Translate("TrayCreditsUnavailable", settings.Language);
+            }
+            else
+            {
+                count = string.Format(CultureInfo.InvariantCulture,
+                    I18n.Translate("CreditsBadge", settings.Language),
+                    info.AvailableCount.ToString(CultureInfo.InvariantCulture));
+                expiry = info.AvailableCount == 0
+                    ? string.Empty
+                    : string.Format(CultureInfo.InvariantCulture,
+                        I18n.Translate("CreditsExpire", settings.Language),
+                        info.FormatEarliestExpiry());
+            }
+
+            // Anything the reader should not trust at a glance is muted.
+            bool mutedMain = placeholder || status == CreditsStatus.Stale ||
+                info.AvailableCount == 0;
 
             FontFamily family;
             try
@@ -389,7 +410,7 @@ namespace CodexRateMonitorNative
             using (family)
             using (var mainFont = new Font(family, mainFontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var smallFont = new Font(family, resetFontSize, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var textBrush = new SolidBrush(text))
+            using (var textBrush = new SolidBrush(mutedMain ? muted : text))
             using (var expiryBrush = new SolidBrush(muted))
             {
                 DrawingHelpers.DrawCreditsText(
@@ -399,6 +420,8 @@ namespace CodexRateMonitorNative
             RectangleF trackRect = new RectangleF(bounds.X + 7, bounds.Bottom - 4, bounds.Width - 14, 2);
             using (var trackBrush = new SolidBrush(track))
                 g.FillRectangle(trackBrush, trackRect);
+            if (placeholder)
+                return;
             bool knownLifetime = info.EarliestGranted.HasValue && info.EarliestExpiry.HasValue &&
                 info.EarliestExpiry.Value > info.EarliestGranted.Value;
             double fraction = knownLifetime

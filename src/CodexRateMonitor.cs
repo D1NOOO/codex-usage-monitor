@@ -72,7 +72,9 @@ namespace CodexRateMonitorNative
         private DateTime lastCreditsCheck = DateTime.MinValue;
         private bool creditsFetchInFlight;
         private bool creditsRefreshPending;
-        private readonly Func<ResetCreditsInfo> fetchResetCredits = ResetCreditsClient.Fetch;
+        private int creditsFailures;
+        private CreditsStatus creditsSurfaceStatus = CreditsStatus.Unknown;
+        private readonly Func<CreditsFetchResult> fetchResetCredits = ResetCreditsClient.Fetch;
         private System.Windows.Forms.Timer trayTextRestoreTimer;
         private DateTime lastSnapshotAt = DateTime.MinValue;
         private double lastSnapshotMonotonic;
@@ -294,6 +296,7 @@ namespace CodexRateMonitorNative
             {
                 nextUsageHintAt = now + 30;
                 UpdateTrayText();
+                RefreshCreditsSurface();
             }
 
             if (settings.ShowResetCredits &&
@@ -470,6 +473,8 @@ namespace CodexRateMonitorNative
             resetCredits = null;
             lastCreditsCheck = DateTime.MinValue;
             creditsRefreshPending = false;
+            creditsFailures = 0;
+            creditsSurfaceStatus = CreditsStatus.Unknown;
             identicalReads = 0;
             completedReadId = 0;
             snapshotStabilizer.Reset();
@@ -689,11 +694,21 @@ namespace CodexRateMonitorNative
             if (refreshFailed || stale) hint += "\n" + I18n.F("LastConfirmedAgo", FormatCacheAge(cacheAge));
             if (settings.ShowResetCredits)
             {
-                string credits = I18n.T("TrayCreditsTitle") + " " +
-                    (resetCredits == null ? I18n.T("TrayCreditsUnavailable") :
-                    resetCredits.AvailableCount == 0 ? I18n.T("TrayCreditsEmpty") :
-                    I18n.F("TrayCreditsDetail", resetCredits.AvailableCount.ToString(CultureInfo.InvariantCulture),
-                        resetCredits.FormatEarliestExpiry()));
+                CreditsStatus creditsStatus = CreditsFreshness.Status(
+                    resetCredits, DateTime.Now, settings.ResetCreditsSeconds);
+                string credits;
+                if (creditsStatus == CreditsStatus.Unknown || creditsStatus == CreditsStatus.Expired)
+                    credits = I18n.T("TrayCreditsTitle") + " " + I18n.T("TrayCreditsUnavailable");
+                else if (resetCredits.AvailableCount == 0)
+                    credits = I18n.T("TrayCreditsTitle") + " " + I18n.T("TrayCreditsEmpty");
+                else
+                    credits = I18n.T("TrayCreditsTitle") + " " +
+                        I18n.F("TrayCreditsDetail", resetCredits.AvailableCount.ToString(CultureInfo.InvariantCulture),
+                            resetCredits.FormatEarliestExpiry());
+                if (creditsStatus == CreditsStatus.Stale)
+                    credits += "\n" + I18n.T("CachedDataStale") + " · " +
+                        I18n.F("LastConfirmedAgo",
+                            FormatCacheAge((DateTime.Now - resetCredits.FetchedAt).TotalSeconds));
                 hint += "\n" + credits;
                 trayText += "\n" + credits;
             }
@@ -705,8 +720,10 @@ namespace CodexRateMonitorNative
         }
 
         // Read-only reset-credit refresh. Runs off the UI thread; the result is
-        // marshaled back through Ui(). Failures stay silent (info stays null or
-        // stale) because the ChatGPT backend is an auxiliary data source.
+        // marshaled back through Ui(). A failed lookup keeps the last confirmed
+        // balance and only lets its freshness decay, because the ChatGPT backend
+        // is an auxiliary data source and a transient network failure must not
+        // erase a known value.
         private void FetchResetCredits()
         {
             if (!settings.ShowResetCredits || creditsFetchInFlight || authDead ||
@@ -718,7 +735,7 @@ namespace CodexRateMonitorNative
             lastCreditsCheck = DateTime.Now;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                ResetCreditsInfo info = fetchResetCredits();
+                CreditsFetchResult result = fetchResetCredits();
                 Ui(delegate
                 {
                     creditsFetchInFlight = false;
@@ -732,18 +749,47 @@ namespace CodexRateMonitorNative
                         FetchResetCredits();
                         return;
                     }
-                    resetCredits = info;
-                    // On failure retry soon (60s) instead of waiting a full
-                    // cycle; the backend is auxiliary so this stays quiet.
-                    lastCreditsCheck = info == null
-                        ? DateTime.Now.AddSeconds(
-                            -Math.Max(300, settings.ResetCreditsSeconds) + 60)
-                        : DateTime.Now;
+                    ResetCreditsInfo info = result == null ? null : result.Value;
+                    if (info != null)
+                    {
+                        info.FetchedAt = DateTime.Now;
+                        resetCredits = info;
+                        creditsFailures = 0;
+                        lastCreditsCheck = DateTime.Now;
+                        DiagnosticLog.Write("reset-credits-fetched",
+                            "count=" + info.AvailableCount.ToString(CultureInfo.InvariantCulture) +
+                            " expires=" + info.FormatEarliestExpiry());
+                    }
+                    else
+                    {
+                        // Retry on the shared backoff table instead of waiting a
+                        // full cycle; the backend is auxiliary so this stays quiet.
+                        creditsFailures = Math.Min(10, creditsFailures + 1);
+                        lastCreditsCheck = DateTime.Now.AddSeconds(
+                            -Math.Max(300, settings.ResetCreditsSeconds) +
+                            UsageRefreshScheduler.RetryDelayFor(creditsFailures));
+                    }
+                    creditsSurfaceStatus = CreditsFreshness.Status(
+                        resetCredits, DateTime.Now, settings.ResetCreditsSeconds);
                     overlay.SetResetCredits(
                         settings.ShowResetCredits ? resetCredits : null);
                     UpdateTrayText();
                 });
             });
+        }
+
+        // Freshness decays without a lookup, so repaint when the displayed
+        // state changes even though no request completed.
+        private void RefreshCreditsSurface()
+        {
+            if (!settings.ShowResetCredits)
+                return;
+            CreditsStatus status = CreditsFreshness.Status(
+                resetCredits, DateTime.Now, settings.ResetCreditsSeconds);
+            if (status == creditsSurfaceStatus)
+                return;
+            creditsSurfaceStatus = status;
+            overlay.SetResetCredits(resetCredits);
         }
 
         private void OnAuthRevoked(int generation, int latestRequestId)
@@ -1297,12 +1343,7 @@ namespace CodexRateMonitorNative
 
         private bool ShowCreditsBadge
         {
-            get
-            {
-                return settings.ShowResetCredits &&
-                       resetCredits != null &&
-                       resetCredits.AvailableCount > 0;
-            }
+            get { return settings.ShowResetCredits; }
         }
 
         private void UpdateOverlaySize()
@@ -3237,6 +3278,10 @@ namespace CodexRateMonitorNative
         public DateTime? EarliestExpiry { get; set; }
         public DateTime? EarliestGranted { get; set; }
 
+        // When this balance was confirmed. Freshness travels with the value so
+        // a failed lookup can keep displaying it while letting it age out.
+        public DateTime FetchedAt { get; set; }
+
         public string FormatEarliestExpiry()
         {
             return EarliestExpiry.HasValue
@@ -3255,6 +3300,49 @@ namespace CodexRateMonitorNative
                 return 0d;
             double elapsed = (DateTime.Now - EarliestGranted.Value).TotalHours;
             return Math.Max(0d, Math.Min(1d, elapsed / total));
+        }
+    }
+
+    // Display state of the reset-credit card. Missing, zero, stale and expired
+    // balances are all renderable states; none of them removes the card.
+    internal enum CreditsStatus { Unknown, Fresh, Stale, Expired }
+
+    internal static class CreditsFreshness
+    {
+        // Pure: what is displayed depends only on the confirmed value and its
+        // age, never on how the most recent lookup happened to end.
+        public static CreditsStatus Status(ResetCreditsInfo value, DateTime now, int intervalSeconds)
+        {
+            if (value == null)
+                return CreditsStatus.Unknown;
+            int interval = Math.Max(300, intervalSeconds);
+            double age = Math.Max(0d, (now - value.FetchedAt).TotalSeconds);
+            if (age > Math.Max(interval * 2, 3600))
+                return CreditsStatus.Expired;
+            // An expired credit is gone; a zero balance has nothing to expire.
+            if (value.AvailableCount > 0 && value.EarliestExpiry.HasValue &&
+                value.EarliestExpiry.Value < now)
+                return CreditsStatus.Expired;
+            if (age > interval * 1.5)
+                return CreditsStatus.Stale;
+            return CreditsStatus.Fresh;
+        }
+    }
+
+    // Explicit lookup outcome so a failure can never be mistaken for a balance.
+    internal sealed class CreditsFetchResult
+    {
+        public ResetCreditsInfo Value { get; set; }
+        public string Failure { get; set; }
+
+        public static CreditsFetchResult Ok(ResetCreditsInfo value)
+        {
+            return new CreditsFetchResult { Value = value };
+        }
+
+        public static CreditsFetchResult Failed(string reason)
+        {
+            return new CreditsFetchResult { Failure = reason };
         }
     }
 
@@ -3282,7 +3370,7 @@ namespace CodexRateMonitorNative
             }
         }
 
-        public static ResetCreditsInfo Fetch()
+        public static CreditsFetchResult Fetch()
         {
             string token = null;
             string accountId = null;
@@ -3293,7 +3381,7 @@ namespace CodexRateMonitorNative
                     ".codex",
                     "auth.json");
                 if (!File.Exists(authPath))
-                    return null;
+                    return CreditsFetchResult.Failed("auth-missing");
                 var auth = new JavaScriptSerializer().DeserializeObject(
                     File.ReadAllText(authPath, Encoding.UTF8)) as Dictionary<string, object>;
                 token = GetString(GetDictionary(auth, "tokens"), "access_token");
@@ -3301,10 +3389,10 @@ namespace CodexRateMonitorNative
             }
             catch
             {
-                return null;
+                return CreditsFetchResult.Failed("auth-unreadable");
             }
             if (string.IsNullOrEmpty(token))
-                return null;
+                return CreditsFetchResult.Failed("token-missing");
 
             try
             {
@@ -3326,11 +3414,15 @@ namespace CodexRateMonitorNative
                 using (var response = (System.Net.HttpWebResponse)request.GetResponse())
                 {
                     if (response.StatusCode != System.Net.HttpStatusCode.OK)
-                        return null;
+                        return CreditsFetchResult.Failed(
+                            "httpcode=" + (int)response.StatusCode);
                     using (var reader = new StreamReader(
                         response.GetResponseStream(), Encoding.UTF8))
                     {
-                        return Parse(reader.ReadToEnd());
+                        ResetCreditsInfo info = Parse(reader.ReadToEnd());
+                        return info == null
+                            ? CreditsFetchResult.Failed("unparsable")
+                            : CreditsFetchResult.Ok(info);
                     }
                 }
             }
@@ -3347,14 +3439,14 @@ namespace CodexRateMonitorNative
                 {
                 }
                 DiagnosticLog.Write("reset-credits-fetch-failed", details);
-                return null;
+                return CreditsFetchResult.Failed(details);
             }
             catch (Exception ex)
             {
                 DiagnosticLog.Write(
                     "reset-credits-fetch-failed",
                     "type=" + ex.GetType().Name);
-                return null;
+                return CreditsFetchResult.Failed("type=" + ex.GetType().Name);
             }
         }
 

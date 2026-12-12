@@ -1066,7 +1066,8 @@ namespace CodexRateMonitorNative
         {
             AvailableCount = 2,
             EarliestExpiry = DateTime.Today.AddDays(5),
-            EarliestGranted = DateTime.Today.AddDays(-20)
+            EarliestGranted = DateTime.Today.AddDays(-20),
+            FetchedAt = DateTime.Now
         };
 
         public OverlayPreviewControl()

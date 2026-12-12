@@ -124,9 +124,18 @@ namespace CodexRateMonitorNative
             else
             {
                 FailureCount = Math.Min(10, FailureCount + 1);
-                retryAt = now + Math.Min(300, 30 * (1 << Math.Min(4, FailureCount - 1)));
+                retryAt = now + RetryDelayFor(FailureCount);
             }
             return true;
+        }
+
+        // Shared backoff table for every polling source (30, 60, 120, 240 and
+        // then 300 seconds), so quota reads and reset-credit lookups retry on
+        // the same cadence instead of each keeping its own magic numbers.
+        public static double RetryDelayFor(int failures)
+        {
+            if (failures <= 0) return 0d;
+            return Math.Min(300, 30 * (1 << Math.Min(4, failures - 1)));
         }
 
         public bool ExpireRead(double now, out int id, out int currentGeneration)

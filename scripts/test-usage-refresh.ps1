@@ -367,6 +367,7 @@ internal static class UsageRefreshTest
             Type i18n=assembly.GetType("CodexRateMonitorNative.I18n",true);
             object credits=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo",true),true);
             Set(credits,"AvailableCount",int.MaxValue);Set(credits,"EarliestExpiry",new DateTime(2030,12,31));
+            Set(credits,"FetchedAt",DateTime.Now);
             Field(context,"resetCredits",credits);
             foreach(string lang in new[]{"zh-CN","zh-TW","en"}) {
                 i18n.GetMethod("SetLanguage").Invoke(null,new object[]{lang});
@@ -448,8 +449,19 @@ internal static class UsageRefreshTest
             Field(context,"refreshScheduler",Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.UsageRefreshScheduler",true),true));
             Field(context,"snapshotStabilizer",Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.RateSnapshotStabilizer",true),true));
             Field(context,"accountFingerprint","first");Field(context,"lastCreditsCheck",DateTime.Now);
-            Func<object> fetch=delegate { object captured=response;Interlocked.Increment(ref fetches);release.WaitOne();return captured; };
-            Field(context,"fetchResetCredits",typeof(UsageRefreshTest).GetMethod("CreditFetcher",BindingFlags.Static|BindingFlags.NonPublic).MakeGenericMethod(creditsType).Invoke(null,new object[]{fetch}));
+            Type resultType=assembly.GetType("CodexRateMonitorNative.CreditsFetchResult",true);
+            Func<object,object> okResult=delegate(object value) {
+                object created=Activator.CreateInstance(resultType,true);
+                resultType.GetProperty("Value").SetValue(created,value,null);
+                return created;
+            };
+            Func<object> failedResult=delegate {
+                object created=Activator.CreateInstance(resultType,true);
+                resultType.GetProperty("Failure").SetValue(created,"fixture",null);
+                return created;
+            };
+            Func<object> fetch=delegate { object captured=response;Interlocked.Increment(ref fetches);release.WaitOne();return captured==null?failedResult():okResult(captured); };
+            Field(context,"fetchResetCredits",typeof(UsageRefreshTest).GetMethod("CreditFetcher",BindingFlags.Static|BindingFlags.NonPublic).MakeGenericMethod(resultType).Invoke(null,new object[]{fetch}));
             object candidate=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.CodexExecutable",true),new object[]{Application.ExecutablePath,"--fake-server"});
             Call(client,"StartCandidate",candidate);Wait(()=>(bool)Get(client,"IsInitialized"),"credit fixture initialize",15000);
             Call(context,"RefreshNow");Wait(()=>Volatile.Read(ref fetches)==1,"manual credit request");
@@ -537,6 +549,20 @@ internal static class UsageRefreshTest
             Call(context,"OnAccountUpdated",generation);
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"cleared account credit queue");
             Check(fetches==11 && !(bool)Field(context,"creditsRefreshPending") && Field(context,"resetCredits")==null,"an account switch clears the queued reset-credit refresh and discards its old result");
+            Field(context,"accountFingerprint","third");
+            response=Activator.CreateInstance(creditsType,true);Set(response,"AvailableCount",4);
+            release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==12,"confirmed credit lookup");
+            release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"confirmed credits");
+            object confirmed=Field(context,"resetCredits");
+            Check(confirmed!=null && (int)Get(confirmed,"AvailableCount")==4 && (int)Field(context,"creditsFailures")==0,"a successful lookup stores the confirmed balance");
+            response=null;release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==13,"failed credit lookup");
+            release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"failed credits");
+            Check(fetches==13 && object.ReferenceEquals(Field(context,"resetCredits"),confirmed) && (int)Field(context,"creditsFailures")==1,"a failed lookup keeps the last confirmed balance");
+            Check(object.ReferenceEquals(Field(overlay,"resetCredits"),confirmed),"the overlay keeps the last confirmed balance after a failed lookup");
+            Field(context,"creditsFailures",5);release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==14,"repeated credit failure");
+            release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"repeated credit failure");
+            double waited=(DateTime.Now-(DateTime)Field(context,"lastCreditsCheck")).TotalSeconds;
+            Check((int)Field(context,"creditsFailures")==6 && waited>540 && waited<660,"repeated failures back off on the shared retry table");
         } finally {
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"credit fixture cleanup");
             release.Dispose();tray.Dispose();((IDisposable)overlay).Dispose();((IDisposable)client).Dispose();

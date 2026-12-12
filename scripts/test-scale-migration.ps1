@@ -152,6 +152,7 @@ internal static class ScaleMigrationTest
         object newCredits=Activator.CreateInstance(current.GetType("CodexRateMonitorNative.ResetCreditsInfo",true),true),
             oldCredits=Activator.CreateInstance(legacy.GetType("CodexRateMonitorNative.ResetCreditsInfo",true),true);
         Set(newCredits,"AvailableCount",3);Set(oldCredits,"AvailableCount",3);
+        Set(newCredits,"FetchedAt",DateTime.Now);
         foreach(string language in new[]{"zh-CN","zh-TW","en"}) {
             current.GetType("CodexRateMonitorNative.I18n",true).GetMethod("SetLanguage").Invoke(null,new object[]{language});
             legacy.GetType("CodexRateMonitorNative.I18n",true).GetMethod("SetLanguage").Invoke(null,new object[]{language});
