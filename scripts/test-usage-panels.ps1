@@ -104,6 +104,17 @@ internal static class UsagePanelsRegression
 
         Type formType = assembly.GetType("CodexRateMonitorNative.AppearanceSettingsForm", true);
         Type i18n = assembly.GetType("CodexRateMonitorNative.I18n", true);
+        string[] configs = { "{}", "{\"ShowResetCredits\":true}", "{\"ShowResetCredits\":false}",
+            "{\"ShowResetCredits\":true,\"AlwaysShowResetCredits\":true}" };
+        int[] expectedModes = { 0, 0, 2, 1 };
+        for (int i = 0; i < configs.Length; i++)
+        {
+            object migrated = parse.Invoke(null, new object[] { configs[i] });
+            object saved = parse.Invoke(null, new object[] { json.Serialize(Call(migrated, "Clone")) });
+            using (var dialog = (Form)Activator.CreateInstance(formType, new object[] { saved, null, null, null }))
+                Check(((ComboBox)Field(dialog,"creditDisplay")).SelectedIndex == expectedModes[i],
+                    "Wrong reset-credit selection after upgrade and reload: " + configs[i]);
+        }
         foreach (string language in new string[] { "zh-CN", "zh-TW", "en" })
         {
             Static(i18n, "SetLanguage", language);
@@ -117,7 +128,7 @@ internal static class UsagePanelsRegression
                 var two = (RadioButton)Field(form, "twoLinesRadio");
                 var panels = (ComboBox)Field(form, "usagePanels");
                 Check(panels.Items.Count == 3, "Panel selector must provide exactly three options");
-                string[] keys = { "UsagePanelsAuto", "UsagePanelsAll", "UsagePanelsWeekly" };
+                string[] keys = { "AutoRecommended", "UsagePanelsAll", "UsagePanelsWeekly" };
                 for (int index = 0; index < keys.Length; index++)
                     Check((string)panels.Items[index] == (string)Static(i18n, "Translate", keys[index], language), "Panel option is not localized");
                 bottom.Checked = true;
@@ -125,7 +136,14 @@ internal static class UsagePanelsRegression
                 attach.Checked = true;
                 Check(two.Checked && (string)Get(Field(form, "working"), "DisplayLines") == "2", "Selecting corner attachment did not default to multi-row");
                 one.Checked = true;
-                ((CheckBox)Field(form, "showResetCredits")).Checked = true;
+                var creditsMode = (ComboBox)Field(form, "creditDisplay");
+                Check(creditsMode.Items[0].Equals(panels.Items[0]), "Auto labels differ");
+                creditsMode.SelectedIndex = 1;
+                Check((bool)Get(Field(form,"working"),"AlwaysShowResetCredits"), "Always mode not applied");
+                creditsMode.SelectedIndex = 2;
+                Check(!(bool)Get(Field(form,"working"),"ShowResetCredits"), "Off mode still queries credits");
+                creditsMode.SelectedIndex = 0;
+                Check((bool)Get(Field(form,"working"),"ShowResetCredits") && !(bool)Get(Field(form,"working"),"AlwaysShowResetCredits"), "Smart mode not applied");
                 ((ComboBox)Field(form, "usagePanels")).SelectedIndex = 1;
                 Check(one.Checked && (string)Get(Field(form, "working"), "DisplayLines") == "1", "An unrelated control overwrote manual one-row selection");
                 Check((string)Get(Field(form, "working"), "UsagePanels") == "all", "Panel selector did not update the settings");
@@ -265,7 +283,7 @@ internal static class UsagePanelsRegression
         for (int index = 0; index < names.Length; index++)
         {
             object settings = Settings(language, lines);
-            Set(settings, "ShowResetCredits", true);
+            Set(settings, "ShowResetCredits", true); Set(settings,"AlwaysShowResetCredits",true);
             // Render at integral physical scales so the test can count filled
             // pixels along the production bar without antialiasing ambiguity.
             object style = Get(settings, "Style"); Set(style, "Scale", 1d / .85d);

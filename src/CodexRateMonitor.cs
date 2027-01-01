@@ -273,12 +273,9 @@ namespace CodexRateMonitorNative
                     overlay.Hide();
             }
 
+            // The desktop window controls cadence and placement only.
             if (!appServer.IsRunning && !authDead && now >= nextStartAttempt)
-            {
-                nextStartAttempt = now + 30;
-                if (desktopWindow != IntPtr.Zero || WindowLocator.IsDesktopAppRunning())
-                    AutoStartAppServer();
-            }
+                AutoStartAppServer();
 
             if (appServer.IsInitialized)
             {
@@ -292,11 +289,12 @@ namespace CodexRateMonitorNative
                     RequestRateLimits();
             }
 
-            if (lastSnapshot != null && now >= nextUsageHintAt)
+            if (now >= nextUsageHintAt)
             {
                 nextUsageHintAt = now + 30;
-                UpdateTrayText();
+                // Credits may arrive and expire before the first quota snapshot.
                 RefreshCreditsSurface();
+                UpdateTrayText();
             }
 
             if (settings.ShowResetCredits &&
@@ -328,6 +326,7 @@ namespace CodexRateMonitorNative
 
         private void AutoStartAppServer()
         {
+            nextStartAttempt = NowSeconds + 30;
             if (authFailures > 0)
             {
                 // A child exit during an auth incident consumes the single
@@ -391,7 +390,7 @@ namespace CodexRateMonitorNative
         {
             if (!appServer.IsRunning)
             {
-                if (!authDead && WindowLocator.FindDesktopMainWindow() != IntPtr.Zero)
+                if (!authDead && (manual || NowSeconds >= nextStartAttempt))
                     AutoStartAppServer();
                 return;
             }
@@ -668,7 +667,7 @@ namespace CodexRateMonitorNative
         }
 
         // Both hints show one quota per line, update time and credit details.
-        // The native tray allows 127 characters; only its failure wording is shorter.
+        // Keep both cache ages compact in the 127-character native tray.
         private void UpdateTrayText()
         {
             if (authFailures > 0 || authResyncAttempted || authDead)
@@ -694,23 +693,27 @@ namespace CodexRateMonitorNative
             if (refreshFailed || stale) hint += "\n" + I18n.F("LastConfirmedAgo", FormatCacheAge(cacheAge));
             if (settings.ShowResetCredits)
             {
+                DateTime now = DateTime.Now;
                 CreditsStatus creditsStatus = CreditsFreshness.Status(
-                    resetCredits, DateTime.Now, settings.ResetCreditsSeconds);
+                    resetCredits, now, settings.ResetCreditsSeconds);
                 string credits;
                 if (creditsStatus == CreditsStatus.Unknown || creditsStatus == CreditsStatus.Expired)
-                    credits = I18n.T("TrayCreditsTitle") + " " + I18n.T("TrayCreditsUnavailable");
+                    credits = I18n.T("TrayCreditsTitle") + " " +
+                        I18n.T(creditsFetchInFlight ? "CreditsUpdating" : "TrayCreditsUnavailable");
                 else if (resetCredits.AvailableCount == 0)
                     credits = I18n.T("TrayCreditsTitle") + " " + I18n.T("TrayCreditsEmpty");
                 else
                     credits = I18n.T("TrayCreditsTitle") + " " +
                         I18n.F("TrayCreditsDetail", resetCredits.AvailableCount.ToString(CultureInfo.InvariantCulture),
                             resetCredits.FormatEarliestExpiry());
-                if (creditsStatus == CreditsStatus.Stale)
-                    credits += "\n" + I18n.T("CachedDataStale") + " · " +
-                        I18n.F("LastConfirmedAgo",
-                            FormatCacheAge((DateTime.Now - resetCredits.FetchedAt).TotalSeconds));
                 hint += "\n" + credits;
                 trayText += "\n" + credits;
+                if (creditsStatus == CreditsStatus.Stale)
+                {
+                    string creditAge = FormatCacheAge((now - resetCredits.FetchedAt).TotalSeconds);
+                    hint += "\n" + I18n.T("CachedCredits") + " · " + I18n.F("LastConfirmedAgo", creditAge);
+                    trayText += " (" + I18n.T("CachedShort") + " " + creditAge + ")";
+                }
             }
             overlay.SetUsageHint(hint);
             if (refreshFailed || stale)
@@ -721,7 +724,7 @@ namespace CodexRateMonitorNative
 
         // Read-only reset-credit refresh. Runs off the UI thread; the result is
         // marshaled back through Ui(). A failed lookup keeps the last confirmed
-        // balance and only lets its freshness decay, because the ChatGPT backend
+        // balance marked as cached, because the ChatGPT backend
         // is an auxiliary data source and a transient network failure must not
         // erase a known value.
         private void FetchResetCredits()
@@ -733,6 +736,8 @@ namespace CodexRateMonitorNative
             creditsRefreshPending = false;
             int startedEpoch = accountEpoch;
             lastCreditsCheck = DateTime.Now;
+            if (resetCredits == null || creditsSurfaceStatus == CreditsStatus.Expired)
+                UpdateTrayText();
             ThreadPool.QueueUserWorkItem(delegate
             {
                 CreditsFetchResult result = fetchResetCredits();
@@ -753,6 +758,7 @@ namespace CodexRateMonitorNative
                     if (info != null)
                     {
                         info.FetchedAt = DateTime.Now;
+                        info.LastLookupFailed = false;
                         resetCredits = info;
                         creditsFailures = 0;
                         lastCreditsCheck = DateTime.Now;
@@ -762,8 +768,11 @@ namespace CodexRateMonitorNative
                     }
                     else
                     {
+                        DiagnosticLog.Write("reset-credits-fetch-failed",
+                            result == null ? "no-result" : result.Failure);
                         // Retry on the shared backoff table instead of waiting a
                         // full cycle; the backend is auxiliary so this stays quiet.
+                        if (resetCredits != null) resetCredits.LastLookupFailed = true;
                         creditsFailures = Math.Min(10, creditsFailures + 1);
                         lastCreditsCheck = DateTime.Now.AddSeconds(
                             -Math.Max(300, settings.ResetCreditsSeconds) +
@@ -771,8 +780,9 @@ namespace CodexRateMonitorNative
                     }
                     creditsSurfaceStatus = CreditsFreshness.Status(
                         resetCredits, DateTime.Now, settings.ResetCreditsSeconds);
-                    overlay.SetResetCredits(
-                        settings.ShowResetCredits ? resetCredits : null);
+                    // The renderer controls visibility. Keep its cache in sync
+                    // even if the user hid the card while the request was pending.
+                    overlay.SetResetCredits(resetCredits);
                     UpdateTrayText();
                 });
             });
@@ -790,6 +800,9 @@ namespace CodexRateMonitorNative
                 return;
             creditsSurfaceStatus = status;
             overlay.SetResetCredits(resetCredits);
+            if (status == CreditsStatus.Expired && resetCredits.AvailableCount > 0 &&
+                resetCredits.EarliestExpiry <= DateTime.Now && creditsFailures == 0 && !creditsFetchInFlight)
+                FetchResetCredits();
         }
 
         private void OnAuthRevoked(int generation, int latestRequestId)
@@ -1035,16 +1048,7 @@ namespace CodexRateMonitorNative
 
         private static string SafeTrayText(string value)
         {
-            if (value.Length <= 63)
-                return value;
-            // Framework's public setter limits these short notices to 63 chars.
-            // Cut at the last line break to avoid chopping a sentence mid-word;
-            // the longer usage hint is handled separately by TrayToolTip.
-            string cut = value.Substring(0, 63);
-            int nl = cut.LastIndexOf('\n');
-            if (nl > 0)
-                return cut.Substring(0, nl);
-            return cut.TrimEnd();
+            return TrayToolTip.LimitText(value, 63);
         }
 
         // Shows a short-lived tray notice and schedules the usage tooltip to
@@ -1220,12 +1224,21 @@ namespace CodexRateMonitorNative
         private static readonly System.Reflection.MethodInfo UpdateIcon = typeof(NotifyIcon).GetMethod(
             "UpdateIcon", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
+        // Keep complete lines if a future translation exceeds the space available.
+        public static string LimitText(string text, int limit)
+        {
+            if (text.Length <= limit) return text;
+            int newline = text.LastIndexOf('\n', limit);
+            if (newline > 0) return text.Substring(0, newline);
+            if (char.IsHighSurrogate(text[limit - 1])) limit--;
+            return text.Substring(0, limit).TrimEnd();
+        }
+
         public static void SetText(NotifyIcon icon, string text)
         {
-            if (text.Length > 127)
-                throw new ArgumentOutOfRangeException("text", "Tray tooltip exceeds the native 127-character limit.");
+            text = LimitText(text, TextField != null && UpdateIcon != null ? 127 : 63);
             if (icon.Text == text) return;
-            if (text.Length <= 63 || TextField == null || UpdateIcon == null)
+            if (text.Length <= 63)
             {
                 icon.Text = text;
                 return;
@@ -1343,7 +1356,7 @@ namespace CodexRateMonitorNative
 
         private bool ShowCreditsBadge
         {
-            get { return settings.ShowResetCredits; }
+            get { return CreditsFreshness.ShowCard(settings, resetCredits); }
         }
 
         private void UpdateOverlaySize()
@@ -1454,8 +1467,11 @@ namespace CodexRateMonitorNative
 
         public void SetResetCredits(ResetCreditsInfo value)
         {
+            Size previousSize = Size;
             resetCredits = value;
             UpdateOverlayLayout();
+            if (Size != previousSize && desktopLocationInitialized && overlayMode == "desktop" && !dragging)
+                Location = ResolveDesktopLocation();
             RefreshSurface();
         }
 
@@ -1728,6 +1744,7 @@ namespace CodexRateMonitorNative
 
     internal sealed class AppServerClient : IDisposable
     {
+        private readonly IEnumerable<CodexExecutable> candidates = NativeCodexResolver.FindCandidates();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly object writeLock = new object();
         private readonly object requestLock = new object();
@@ -1784,7 +1801,7 @@ namespace CodexRateMonitorNative
             }
 
             Exception lastError = null;
-            foreach (CodexExecutable candidate in NativeCodexResolver.FindCandidates())
+            foreach (CodexExecutable candidate in candidates)
             {
                 try
                 {
@@ -2610,6 +2627,8 @@ namespace CodexRateMonitorNative
         public static IEnumerable<CodexExecutable> FindCandidates()
         {
             string bundled = FindBundledInDesktopApp();
+            if (string.IsNullOrEmpty(bundled))
+                bundled = FindInstalledBundle();
             if (!string.IsNullOrEmpty(bundled))
                 yield return DirectExecutable(bundled);
 
@@ -2667,6 +2686,50 @@ namespace CodexRateMonitorNative
         private static string Quote(string value)
         {
             return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        // Resolve the current user's Store installation without launching its GUI
+        // or scanning versioned WindowsApps directories from other accounts.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int GetPackagesByPackageFamily(string family, ref uint count,
+            [Out] IntPtr[] names, ref uint length, IntPtr buffer);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int GetPackagePathByFullName(string name, ref uint length, StringBuilder path);
+
+        private static string FindInstalledBundle()
+        {
+            const string family = "OpenAI.Codex_2p2nqsd0c76g0";
+            const int insufficientBuffer = 122;
+            uint count = 0, length = 0;
+            if (GetPackagesByPackageFamily(family, ref count, null, ref length, IntPtr.Zero)
+                != insufficientBuffer || count == 0)
+                return null;
+
+            var names = new IntPtr[count];
+            IntPtr buffer = Marshal.AllocHGlobal(checked((int)length * sizeof(char)));
+            try
+            {
+                if (GetPackagesByPackageFamily(family, ref count, names, ref length, buffer) != 0)
+                    return null;
+                for (int i = 0; i < count; i++)
+                {
+                    string name = Marshal.PtrToStringUni(names[i]);
+                    uint size = 0;
+                    if (GetPackagePathByFullName(name, ref size, null) != insufficientBuffer)
+                        continue;
+                    var path = new StringBuilder((int)size);
+                    if (GetPackagePathByFullName(name, ref size, path) != 0)
+                        continue;
+                    string cli = Path.Combine(path.ToString(), "app", "resources", "codex.exe");
+                    if (File.Exists(cli)) return cli;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+            return null;
         }
 
         private static string FindBundledInDesktopApp()
@@ -2821,33 +2884,6 @@ namespace CodexRateMonitorNative
             return mainPid != 0 && mainPid == foregroundPid ?
                 DesktopUsageState.Foreground : DesktopUsageState.Background;
         }
-        // True when the ChatGPT/Codex desktop app is running, even if its main
-        // window is minimized to the tray (no visible window). Used to keep
-        // low-frequency monitoring alive while the window is hidden.
-        public static bool IsDesktopAppRunning()
-        {
-            try
-            {
-                foreach (Process process in DesktopAppProcess.GetRunningProcesses())
-                {
-                    bool isDesktop;
-                    try
-                    {
-                        isDesktop = DesktopAppProcess.IsDesktopAppProcess(process);
-                    }
-                    catch
-                    {
-                        isDesktop = false;
-                    }
-                    if (isDesktop)
-                        return true;
-                }
-            }
-            catch
-            {
-            }
-            return false;
-        }
 
         public static IntPtr FindDesktopMainWindow()
         {
@@ -2999,6 +3035,7 @@ namespace CodexRateMonitorNative
         // Read-only rate-limit reset-credit display. The app only queries the
         // credits endpoint; it never redeems/consumes credits.
         public bool ShowResetCredits { get; set; }
+        public bool AlwaysShowResetCredits { get; set; }
         public int ResetCreditsSeconds { get; set; }
 
         // Refresh cadence while the desktop window is minimized/tray-only.
@@ -3109,6 +3146,7 @@ namespace CodexRateMonitorNative
             clone.DesktopX = DesktopX;
             clone.DesktopY = DesktopY;
             clone.ShowResetCredits = ShowResetCredits;
+            clone.AlwaysShowResetCredits = AlwaysShowResetCredits;
             clone.ResetCreditsSeconds = ResetCreditsSeconds;
             clone.MinimizedRefreshSeconds = MinimizedRefreshSeconds;
             clone.Normalize();
@@ -3281,6 +3319,7 @@ namespace CodexRateMonitorNative
         // When this balance was confirmed. Freshness travels with the value so
         // a failed lookup can keep displaying it while letting it age out.
         public DateTime FetchedAt { get; set; }
+        public bool LastLookupFailed { get; set; }
 
         public string FormatEarliestExpiry()
         {
@@ -3303,14 +3342,19 @@ namespace CodexRateMonitorNative
         }
     }
 
-    // Display state of the reset-credit card. Missing, zero, stale and expired
-    // balances are all renderable states; none of them removes the card.
+    // Freshness is independent of the chosen card visibility.
     internal enum CreditsStatus { Unknown, Fresh, Stale, Expired }
 
     internal static class CreditsFreshness
     {
-        // Pure: what is displayed depends only on the confirmed value and its
-        // age, never on how the most recent lookup happened to end.
+        public static bool ShowCard(MonitorSettings settings, ResetCreditsInfo value)
+        {
+            if (!settings.ShowResetCredits) return false;
+            if (settings.AlwaysShowResetCredits) return true;
+            return value != null && value.AvailableCount > 0 &&
+                Status(value, DateTime.Now, settings.ResetCreditsSeconds) != CreditsStatus.Expired;
+        }
+
         public static CreditsStatus Status(ResetCreditsInfo value, DateTime now, int intervalSeconds)
         {
             if (value == null)
@@ -3321,9 +3365,9 @@ namespace CodexRateMonitorNative
                 return CreditsStatus.Expired;
             // An expired credit is gone; a zero balance has nothing to expire.
             if (value.AvailableCount > 0 && value.EarliestExpiry.HasValue &&
-                value.EarliestExpiry.Value < now)
+                value.EarliestExpiry.Value <= now)
                 return CreditsStatus.Expired;
-            if (age > interval * 1.5)
+            if (value.LastLookupFailed || age > interval * 1.5)
                 return CreditsStatus.Stale;
             return CreditsStatus.Fresh;
         }
@@ -3438,14 +3482,10 @@ namespace CodexRateMonitorNative
                 catch
                 {
                 }
-                DiagnosticLog.Write("reset-credits-fetch-failed", details);
                 return CreditsFetchResult.Failed(details);
             }
             catch (Exception ex)
             {
-                DiagnosticLog.Write(
-                    "reset-credits-fetch-failed",
-                    "type=" + ex.GetType().Name);
                 return CreditsFetchResult.Failed("type=" + ex.GetType().Name);
             }
         }
@@ -3456,13 +3496,19 @@ namespace CodexRateMonitorNative
                 return null;
             var root = new JavaScriptSerializer().DeserializeObject(json)
                 as Dictionary<string, object>;
-            if (root == null)
+            // An absent or malformed count must not replace a confirmed balance.
+            // Continue accepting integers encoded as digit strings.
+            object rawCount;
+            int available;
+            if (root == null || !root.TryGetValue("available_count", out rawCount) ||
+                !(rawCount is int || rawCount is string) ||
+                !int.TryParse(Convert.ToString(rawCount, CultureInfo.InvariantCulture),
+                    NumberStyles.None, CultureInfo.InvariantCulture, out available))
                 return null;
 
-            var info = new ResetCreditsInfo();
-            long available;
-            if (TryLong(root, "available_count", out available))
-                info.AvailableCount = (int)available;
+            var info = new ResetCreditsInfo { AvailableCount = available };
+            if (available == 0)
+                return info;
 
             DateTime? earliestExpiry = null;
             DateTime? earliestGranted = null;
@@ -3529,17 +3575,6 @@ namespace CodexRateMonitorNative
             if (source == null || !source.TryGetValue(key, out value) || value == null)
                 return null;
             return value as string;
-        }
-
-        private static bool TryLong(
-            Dictionary<string, object> source, string key, out long value)
-        {
-            value = 0;
-            object raw;
-            if (source == null || !source.TryGetValue(key, out raw) || raw == null)
-                return false;
-            return long.TryParse(
-                raw.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out value);
         }
     }
 

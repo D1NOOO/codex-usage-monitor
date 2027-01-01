@@ -241,13 +241,16 @@ internal static class SettingsLayoutSmoke
                 }
                 SimulateDpi(form, dpi);
                 formType.GetMethod("SetPreviewDpi").Invoke(form, new object[] { dpi });
-                var usagePanels = (ComboBox)formType.GetField("usagePanels", PrivateInstance).GetValue(form);
-                foreach (string option in usagePanels.Items)
+                foreach (string selector in new[] { "usagePanels", "creditDisplay" })
                 {
-                    int textWidth = TextRenderer.MeasureText(option, usagePanels.Font, Size.Empty,
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
-                    Check(textWidth + SystemInformation.VerticalScrollBarWidth + 8 <= usagePanels.ClientSize.Width,
-                        language + " / " + dpi + " DPI: panel option clipped: " + option);
+                    var combo = (ComboBox)formType.GetField(selector, PrivateInstance).GetValue(form);
+                    foreach (string option in combo.Items)
+                    {
+                        int textWidth = TextRenderer.MeasureText(option, combo.Font, Size.Empty,
+                            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+                        Check(textWidth + SystemInformation.VerticalScrollBarWidth + 8 <= combo.ClientSize.Width,
+                            language + " / " + dpi + " DPI: panel option clipped: " + option);
+                    }
                 }
                 try { VerifyContent(form); }
                 catch (Exception ex)

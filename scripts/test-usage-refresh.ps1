@@ -78,7 +78,7 @@ internal static class UsageRefreshTest
             // redirected stdin writer. No console code-page API is required.
             Console.SetIn(new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false),true));
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true});
-            FakeServer(); return;
+            FakeServer(args.Length>1 && args[1]=="--notify-account"); return;
         }
         try {
             if(args.Length>1 && args[1]=="--headless") {
@@ -99,6 +99,7 @@ internal static class UsageRefreshTest
             RetryDeadlineTests(assembly);
             ProtocolTests(assembly);
             ContextTests(assembly);
+            StandaloneTests(assembly);
             CreditRefreshTests(assembly);
             NativeTrayTests(assembly);
             DiagnosticTests(assembly);
@@ -318,6 +319,9 @@ internal static class UsageRefreshTest
         Type accountType=assembly.GetType("CodexRateMonitorNative.AccountState",true);
         object context=FormatterServices.GetUninitializedObject(contextType);
         object settings=Activator.CreateInstance(settingsType,true);
+        Check((bool)Get(settings,"ShowResetCredits") && !(bool)Get(settings,"AlwaysShowResetCredits"),"smart mode is the default");
+        object disabled=Json.Deserialize("{\"ShowResetCredits\":false}",settingsType);
+        Check(!(bool)Get(disabled,"ShowResetCredits"),"legacy disabled setting stays disabled");
         object olderSettings=Json.Deserialize("{\"RefreshSeconds\":60}",settingsType);
         Check((int)Get(olderSettings,"ForegroundRefreshSeconds")==30,"older settings inherit new foreground default");
         Check((int)Get(settings,"ResetCreditsSeconds")==900 && (int)Get(olderSettings,"ResetCreditsSeconds")==900,"new settings and older files without a credit interval default to fifteen minutes");
@@ -337,6 +341,24 @@ internal static class UsageRefreshTest
             Field(context,"snapshotStabilizer",stabilizer);
             object account=Activator.CreateInstance(accountType,true);Set(account,"Fingerprint","first");Set(account,"CanReadQuota",true);
             Call(context,"OnAccountObserved",account,0);
+            // A credit can arrive before the first successful quota read. Run the
+            // real timer without discovering windows, starting a server or polling.
+            Set(settings,"OverlayMode","attach");Call(overlay,"ApplySettings",settings);
+            Field(context,"nextWindowCheck",double.MaxValue);Field(context,"nextStartAttempt",double.MaxValue);
+            Field(context,"lastCreditsCheck",DateTime.Now);
+            object credits=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo",true),true);
+            Set(credits,"AvailableCount",2);Set(credits,"FetchedAt",DateTime.Now);
+            Field(context,"resetCredits",credits);
+            string connecting=tray.Text;
+            Call(context,"OnTimerTick",null,EventArgs.Empty);
+            Check(Field(context,"creditsSurfaceStatus").ToString()=="Fresh" && object.ReferenceEquals(Field(overlay,"resetCredits"),credits),
+                "credit display refreshes before the first quota snapshot");
+            Field(context,"accountFingerprint",null); // No live fetcher in this display-only fixture.
+            Set(credits,"EarliestExpiry",DateTime.Now.AddSeconds(-1));Field(context,"nextUsageHintAt",0d);
+            Call(context,"OnTimerTick",null,EventArgs.Empty);
+            Check(Field(context,"creditsSurfaceStatus").ToString()=="Expired" && tray.Text==connecting,
+                "credit expiry repaints without a quota snapshot or changing the connection notice");
+            Field(context,"accountFingerprint","first");
             object snapshot=Activator.CreateInstance(snapshotType,true);object window=Activator.CreateInstance(windowType,true);
             Set(snapshot,"NotificationId",1);
             Set(window,"UsedPercent",80d);Set(window,"ResetsAt",DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds());Set(snapshot,"Primary",window);
@@ -365,10 +387,11 @@ internal static class UsageRefreshTest
             Field(context,"refreshFailed",true);Call(context,"UpdateTrayText");
             Check(beforeFailure.Equals(Field(context,"lastSnapshotAt")),"failure retains last successful timestamp");
             Type i18n=assembly.GetType("CodexRateMonitorNative.I18n",true);
-            object credits=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo",true),true);
-            Set(credits,"AvailableCount",int.MaxValue);Set(credits,"EarliestExpiry",new DateTime(2030,12,31));
+            Set(credits,"AvailableCount",int.MaxValue);Set(credits,"EarliestExpiry",new DateTime(DateTime.Now.Year+1,12,31));
             Set(credits,"FetchedAt",DateTime.Now);
             Field(context,"resetCredits",credits);
+            Field(context,"lastCreditsCheck",DateTime.Now);
+            Set(settings,"ResetCreditsSeconds",1800);
             foreach(string lang in new[]{"zh-CN","zh-TW","en"}) {
                 i18n.GetMethod("SetLanguage").Invoke(null,new object[]{lang});
                 Set(settings,"Language",lang);
@@ -383,11 +406,30 @@ internal static class UsageRefreshTest
                 Check(tray.Text.Length<=127 && tray.Text.Contains(failed) && tray.Text.Contains(age) && hint.Contains(age),"cached failure exposes age without losing tray state in "+lang);
                 Field(context,"lastSnapshotMonotonic",monotonic-10000d*86400);Call(context,"UpdateTrayText");
                 Check(tray.Text.Length<=127 && tray.Text.Contains("9999") && tray.Text.Contains("12-31"),"maximum cache age and credit count retain every tray field in "+lang);
+                string cached=(string)i18n.GetMethod("T").Invoke(null,new object[]{"CachedShort"});
+                string creditAge=(string)i18n.GetMethod("F").Invoke(null,new object[]{"AgeMinutes",new object[]{"46"}});
+                string confirmedAgo=(string)i18n.GetMethod("F").Invoke(null,new object[]{"LastConfirmedAgo",new object[]{creditAge}});
+                Set(credits,"FetchedAt",DateTime.Now.AddMinutes(-46));Field(context,"nextUsageHintAt",0d);
+                Call(context,"OnTimerTick",null,EventArgs.Empty);
+                hint=((ToolTip)Field(overlay,"usageHint")).GetToolTip((Control)overlay);
+                Check(tray.Text.Length<=127 && tray.Text.Contains(int.MaxValue.ToString()) && tray.Text.Contains("12-31") &&
+                    tray.Text.Contains(cached) && tray.Text.Contains(creditAge) && tray.Text.Contains(failed) && tray.Text.Contains("9999") &&
+                    hint.Contains(confirmedAgo) && Field(context,"creditsSurfaceStatus").ToString()=="Stale",
+                    "stale credits and a failed quota keep both ages and all balances in "+lang);
+                Set(credits,"AvailableCount",0);Call(context,"UpdateTrayText");
+                Check(tray.Text.Length<=127 && tray.Text.Contains(creditAge) && tray.Text.Contains(failed) &&
+                    tray.Text.Contains((string)i18n.GetMethod("T").Invoke(null,new object[]{"TrayCreditsEmpty"})),
+                    "stale zero credits fit the native tray with a failed quota in "+lang);
+                Set(credits,"FetchedAt",DateTime.Now.AddMinutes(-61));Field(context,"nextUsageHintAt",0d);
+                Call(context,"OnTimerTick",null,EventArgs.Empty);
+                Check(Field(context,"creditsSurfaceStatus").ToString()=="Expired" && !tray.Text.Contains(creditAge) &&
+                    tray.Text.Contains((string)i18n.GetMethod("T").Invoke(null,new object[]{"TrayCreditsUnavailable"})),
+                    "an expired cached zero becomes unavailable in "+lang);
+                Set(credits,"AvailableCount",int.MaxValue);Set(credits,"FetchedAt",DateTime.Now);
                 Field(context,"lastSnapshotMonotonic",monotonic-180);
                 Field(context,"refreshFailed",false);
                 Field(context,"lastUsageState",Enum.Parse(assembly.GetType("CodexRateMonitorNative.DesktopUsageState",true),"Minimized"));
                 Call(context,"UpdateTrayText");
-                string cached=(string)i18n.GetMethod("T").Invoke(null,new object[]{"CachedShort"});
                 Check(!tray.Text.Contains(cached),"three-minute-old minimized data is within its expected cadence in "+lang);
                 Field(context,"lastUsageState",Enum.Parse(assembly.GetType("CodexRateMonitorNative.DesktopUsageState",true),"Foreground"));
                 Call(context,"UpdateTrayText");
@@ -434,7 +476,55 @@ internal static class UsageRefreshTest
         }
         throw new Exception("Timed out: "+label);
     }
+    private static void StandaloneTests(Assembly assembly) {
+        Type contextType=assembly.GetType("CodexRateMonitorNative.MonitorContext",true);
+        object context=FormatterServices.GetUninitializedObject(contextType);
+        object settings=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.MonitorSettings",true),true);
+        Set(settings,"ShowResetCredits",false);
+        Set(settings,"OverlayMode","attach");
+        object client=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.AppServerClient",true),true);
+        Type candidate=assembly.GetType("CodexRateMonitorNative.CodexExecutable",true);
+        Array servers=Array.CreateInstance(candidate,1);
+        servers.SetValue(Activator.CreateInstance(candidate,new object[]{Application.ExecutablePath,"--fake-server --notify-account"}),0);
+        Field(client,"candidates",servers);
+        using((IDisposable)client)
+        using(var tray=new NotifyIcon())
+        using(var overlay=(Control)Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.OverlayForm",true),new[]{settings})) {
+            IntPtr handle=overlay.Handle;
+            Field(context,"overlay",overlay);Field(context,"settings",settings);Field(context,"trayIcon",tray);
+            Field(context,"appServer",client);Field(context,"nextWindowCheck",double.MaxValue);
+            Field(context,"refreshScheduler",Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.UsageRefreshScheduler",true),true));
+            Field(context,"snapshotStabilizer",Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.RateSnapshotStabilizer",true),true));
+            foreach(string name in new[]{"Initialized","AccountObserved","AccountUpdated","ReadCompleted","SnapshotReceived"}) {
+                EventInfo ev=client.GetType().GetEvent(name);
+                ev.AddEventHandler(client,Delegate.CreateDelegate(ev.EventHandlerType,context,contextType.GetMethod("On"+name,Methods)));
+            }
+            // A startup account notification can invalidate the first account/read.
+            // Keep ticking until the scheduled follow-up obtains a confirmed snapshot.
+            Action tick=()=>Call(context,"OnTimerTick",null,EventArgs.Empty);
+            PumpUntil(()=>{tick();return Field(context,"lastSnapshot")!=null;},"standalone startup quota");
+            int first=(int)Field(context,"completedReadId");
+            Check(first>0 && Field(context,"lastUsageState").ToString()=="Minimized" && !overlay.Visible,
+                "no window: startup reads quota while the attached overlay stays hidden");
+            int request=(int)Get(client,"LatestRequestId");
+            tick();
+            Check((int)Get(client,"LatestRequestId")==request,"standalone timer waits for the idle interval");
+            Call(client,"DisposeProcess");
+            tick();
+            Check(!(bool)Get(client,"IsRunning"),"child exit respects the startup retry deadline");
+            Call(context,"RefreshNow");
+            PumpUntil(()=>{tick();return (int)Field(context,"completedReadId")>first;},"standalone manual reconnect");
+            Check((int)Get(client,"Generation")==2,"manual refresh restarts the child without a desktop window");
+        }
+    }
     private static void CreditRefreshTests(Assembly assembly) {
+        MethodInfo parse=assembly.GetType("CodexRateMonitorNative.ResetCreditsClient",true).GetMethod("Parse",BindingFlags.Static|BindingFlags.NonPublic);
+        Func<string,object> parseCredits=json=>parse.Invoke(null,new object[]{json});
+        foreach(string invalid in new[]{"{}","{\"error\":\"bad\"}","{\"available_count\":null}","{\"available_count\":\"invalid\"}",
+            "{\"available_count\":-1}","{\"available_count\":1.5}","{\"available_count\":2147483648}","{\"available_count\":\"1,2\"}"})
+            Check(parseCredits(invalid)==null,"reject invalid credit balance "+invalid);
+        Check((int)Get(parseCredits("{\"available_count\":0}"),"AvailableCount")==0 &&
+            (int)Get(parseCredits("{\"available_count\":\"2\"}"),"AvailableCount")==2,"explicit zero and numeric credit strings remain valid");
         Type contextType=assembly.GetType("CodexRateMonitorNative.MonitorContext",true);
         Type creditsType=assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo",true);
         object context=FormatterServices.GetUninitializedObject(contextType);
@@ -465,14 +555,21 @@ internal static class UsageRefreshTest
             object candidate=Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.CodexExecutable",true),new object[]{Application.ExecutablePath,"--fake-server"});
             Call(client,"StartCandidate",candidate);Wait(()=>(bool)Get(client,"IsInitialized"),"credit fixture initialize",15000);
             Call(context,"RefreshNow");Wait(()=>Volatile.Read(ref fetches)==1,"manual credit request");
+            int hiddenWidth=((Control)overlay).Width;
             Check((bool)Get(Field(context,"refreshScheduler"),"InFlight"),"manual refresh requests quota and fresh credits before the credit interval expires");
             Call(context,"RefreshNow");Call(context,"RefreshNow");
             Check(fetches==1 && (bool)Field(context,"creditsFetchInFlight"),"repeated manual refresh merges the pending credit lookup");
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"first credits");
             Check((int)Get(Field(context,"resetCredits"),"AvailableCount")==2 && object.ReferenceEquals(Field(overlay,"resetCredits"),response),"fresh credit balance reaches the overlay");
+            int shownWidth=((Control)overlay).Width;
+            Check(shownWidth>hiddenWidth,"smart mode expands on a confirmed positive balance");
             response=Activator.CreateInstance(creditsType,true);Set(response,"AvailableCount",0);
             Call(context,"RefreshNow");PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"spent credits");
             Check(fetches==2 && (int)Get(Field(context,"resetCredits"),"AvailableCount")==0,"next manual refresh accepts a zero balance despite a recent successful lookup");
+            Check(((Control)overlay).Width==hiddenWidth,"smart mode hides zero without disabling queries");
+            Set(settings,"AlwaysShowResetCredits",true);Call(overlay,"ApplySettings",settings);
+            Check(((Control)overlay).Width==shownWidth && (bool)Get(Call(settings,"Clone"),"AlwaysShowResetCredits"),"always mode retains a zero card and survives cloning");
+            Set(settings,"AlwaysShowResetCredits",false);Call(overlay,"ApplySettings",settings);
             Set(settings,"ShowResetCredits",false);Call(context,"RefreshNow");
             Check(fetches==2 && !(bool)Field(context,"creditsFetchInFlight"),"manual refresh respects disabled credit queries");
             Set(settings,"ShowResetCredits",true);release.Reset();
@@ -555,14 +652,34 @@ internal static class UsageRefreshTest
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"confirmed credits");
             object confirmed=Field(context,"resetCredits");
             Check(confirmed!=null && (int)Get(confirmed,"AvailableCount")==4 && (int)Field(context,"creditsFailures")==0,"a successful lookup stores the confirmed balance");
-            response=null;release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==13,"failed credit lookup");
+            response=parseCredits("{}");release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==13,"failed credit lookup");
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"failed credits");
             Check(fetches==13 && object.ReferenceEquals(Field(context,"resetCredits"),confirmed) && (int)Field(context,"creditsFailures")==1,"a failed lookup keeps the last confirmed balance");
             Check(object.ReferenceEquals(Field(overlay,"resetCredits"),confirmed),"the overlay keeps the last confirmed balance after a failed lookup");
+            Check(Field(context,"creditsSurfaceStatus").ToString()=="Stale","failed lookup immediately marks cached credits stale");
             Field(context,"creditsFailures",5);release.Reset();Call(context,"FetchResetCredits");Wait(()=>Volatile.Read(ref fetches)==14,"repeated credit failure");
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"repeated credit failure");
             double waited=(DateTime.Now-(DateTime)Field(context,"lastCreditsCheck")).TotalSeconds;
             Check((int)Field(context,"creditsFailures")==6 && waited>540 && waited<660,"repeated failures back off on the shared retry table");
+            assembly.GetType("CodexRateMonitorNative.I18n",true).GetMethod("SetLanguage").Invoke(null,new object[]{"en"});
+            Set(settings,"Language","en");
+            Call(context,"OnSnapshotReceived",CreditQuotaSnapshot(assembly,20d,30d,reset),generation);
+            response=parseCredits("{\"available_count\":2}");release.Reset();Call(context,"FetchResetCredits");
+            Wait(()=>Volatile.Read(ref fetches)==15,"credit lookup before disabling");
+            Set(settings,"ShowResetCredits",false);Call(overlay,"ApplySettings",settings);
+            release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"credit response while disabled");
+            Check(!tray.Text.Contains("Reset credits") && (int)Field(context,"creditsFailures")==0,
+                "a successful in-flight response clears failures while credits stay hidden");
+            Set(settings,"ShowResetCredits",true);Call(overlay,"ApplySettings",settings);Call(context,"UpdateTrayText");
+            Check(tray.Text.Contains("2 left") && object.ReferenceEquals(Field(overlay,"resetCredits"),response) && fetches==15,
+                "re-enabling credits immediately shows the same cached result in the tray and overlay");
+            Set(response,"EarliestExpiry",DateTime.Now.AddSeconds(-1));
+            response=parseCredits("{\"available_count\":0}");release.Reset();
+            Call(context,"RefreshCreditsSurface");Call(context,"RefreshCreditsSurface");
+            Wait(()=>Volatile.Read(ref fetches)==16,"one expiry lookup");
+            Check(((Control)overlay).Width==hiddenWidth && tray.Text.Contains("Checking"),"expired card hides and tray shows pending lookup");
+            release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"expiry lookup");
+            Check(fetches==16 && tray.Text.Contains("0 left"),"one expiry lookup confirms zero in tray");
         } finally {
             release.Set();PumpUntil(()=>!(bool)Field(context,"creditsFetchInFlight"),"credit fixture cleanup");
             release.Dispose();tray.Dispose();((IDisposable)overlay).Dispose();((IDisposable)client).Dispose();
@@ -588,6 +705,10 @@ internal static class UsageRefreshTest
             Check(tray.Text==text,"icon replacement and re-registration retain the complete native hint");
             tray.Text="Connecting";setText.Invoke(null,new object[]{tray,text});
             Check(tray.Text==text,"full usage hint returns after a short transient status");
+            setText.Invoke(null,new object[]{tray,text+"\n"+new string('x',128)});
+            Check(tray.Text==text,"an oversized extra line cannot interrupt native tray updates");
+            setText.Invoke(null,new object[]{tray,new string('x',126)+"\ud83d\ude80"});
+            Check(tray.Text==new string('x',126),"the native limit never splits a surrogate pair");
         }
     }
     private static void DiagnosticTests(Assembly assembly) {
@@ -599,6 +720,8 @@ internal static class UsageRefreshTest
         Check(history.Contains("app-server-response-ignored") && history.Contains("category=network") &&
             !history.Contains("network unavailable") && !history.Contains("@example.test"),"late replies and safe failure categories are recorded without private error or account text");
         Check(history.Contains("rate-refresh-completed id=50") && history.Contains("reason=manual state=failure elapsed_ms="),"completed cycles include origin, result and elapsed time");
+        Check(history.Contains("reset-credits-fetched count=4") && history.Contains("reset-credits-fetch-failed fixture"),
+            "credit diagnostics record successful counts and classified failures");
         Type clientType=assembly.GetType("CodexRateMonitorNative.AppServerClient",true);
         MethodInfo describe=clientType.GetMethod("DescribeError",BindingFlags.Static|BindingFlags.NonPublic);
         foreach(var pair in new[]{new object[]{401,"auth"},new object[]{429,"rate-limited"},new object[]{504,"timeout"},new object[]{503,"server"},new object[]{-32602,"protocol"}}) {
@@ -640,7 +763,8 @@ internal static class UsageRefreshTest
         Check((long)loggerType.GetField("MaximumBytes",BindingFlags.Static|BindingFlags.NonPublic).GetRawConstantValue()==20L*1024*1024,"production diagnostics have a twenty-MiB budget");
     }
     private static void Output(object message) { Console.WriteLine(Json.Serialize(message)); }
-    private static object Usage(int used) { return new Dictionary<string,object>{{"primary",new Dictionary<string,object>{{"usedPercent",used},{"windowDurationMins",300},{"resetsAt",1792000000}}}}; }
+    private static readonly long FixtureReset = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds();
+    private static object Usage(int used) { return new Dictionary<string,object>{{"primary",new Dictionary<string,object>{{"usedPercent",used},{"windowDurationMins",300},{"resetsAt",FixtureReset}}}}; }
     private static void Quota(int id, int used) {
         var codex=(Dictionary<string,object>)Usage(used);
         codex["planType"]=UnicodePlan;
@@ -648,13 +772,17 @@ internal static class UsageRefreshTest
     }
     private static void Account(int id,string who) { Output(new Dictionary<string,object>{{"id",id},{"result",new Dictionary<string,object>{{"requiresOpenaiAuth",true},{"account",who=="signed-out"?null:new Dictionary<string,object>{{"type","chatgpt"},{"email",who+"@example.test"},{"planType","plus"}}}}}}); }
     private static void Push() { Output(new Dictionary<string,object>{{"method","account/rateLimits/updated"},{"params",new Dictionary<string,object>{{"rateLimits",Usage(41)}}}}); }
-    private static void FakeServer() {
+    private static void FakeServer(bool notifyAccount) {
         string mode="normal",who="first",line;int held=0,heldAccount=0;
         while((line=Console.ReadLine())!=null) {
             var message=Json.DeserializeObject(line) as Dictionary<string,object>;
             string method=(string)message["method"];int id=message.ContainsKey("id")?Convert.ToInt32(message["id"]):0;
             if(method=="initialize") Output(new Dictionary<string,object>{{"id",id},{"result",new Dictionary<string,object>()}});
             else if(method=="account/read") {
+                if(notifyAccount) {
+                    notifyAccount=false;
+                    Output(new Dictionary<string,object>{{"method","account/updated"},{"params",new Dictionary<string,object>()}});
+                }
                 var parameters=(Dictionary<string,object>)message["params"];
                 if((bool)parameters["refreshToken"]) throw new Exception("Unexpected proactive refresh");
                 if(mode=="hold-account") {heldAccount=id;Output(new Dictionary<string,object>{{"method","account/rateLimits/updated"},{"params",new Dictionary<string,object>()}});}else Account(id,who);

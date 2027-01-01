@@ -23,7 +23,7 @@
 需要 Windows 10/11、.NET Framework 4.8，以及使用 ChatGPT 账号登录的 ChatGPT 桌面端、Codex App 或 Codex CLI。API Key 登录不提供订阅额度。
 
 1. 从 [Releases](https://github.com/D1NOOO/codex-usage-monitor/releases) 下载 `CodexRateMonitor-VERSION-windows-x64.zip`，使用 `SHA256SUMS.txt` 校验。
-2. 解压到固定目录，运行 `CodexRateMonitor.exe`。
+2. 解压到固定目录，运行 `CodexRateMonitor.exe`。监视器启动后立即查询用量，无需打开 ChatGPT 或 Codex 桌面端。可使用微软商店版 Codex 自带的程序或已安装的 Codex CLI。
 3. 右键托盘图标打开菜单，双击打开外观设置；图标可能位于 `^` 隐藏区域。
 
 发布程序未签名，Windows SmartScreen 可能提示未知发布者。
@@ -46,7 +46,9 @@
 
 ![多行布局](docs/overlay-multirow-credits-zh-cn.png)
 
-重置券进度条跟随「剩余 / 已用」设置，分别表示最早到期券的剩余 / 已过有效期比例。进度条按剩余有效期比例变色：40% 及以下为警告色，15% 及以下为危险色；文字使用常规配色，到期前 3 天内卡片底色变色提醒。无券时自动隐藏。
+重置券默认使用「自动（推荐）」。升级后，旧版已勾选的用户使用自动模式，未勾选的用户继续关闭查询。零张时隐藏卡片，托盘仍显示余额，后台继续查询。「始终显示」保留卡片位置，「不显示（停止查询）」同时关闭卡片和查询。查询失败时，仍有效的缓存数量会变淡，托盘会注明缓存时间。
+
+进度条跟随「剩余 / 已用」设置，显示最早到期券的剩余或已过有效期比例。剩余有效期不超过 40% 时使用警告色，不超过 15% 时使用危险色。到期前 3 天内，卡片底色也会变色提醒。
 
 ### 托盘摘要
 
@@ -79,6 +81,7 @@
 | `UsagePanels` | `auto`（默认）/ `all` / `weekly` |
 | `DisplayLines` | `1` / `2`；右下角吸附默认 `2`，允许手动覆盖 |
 | `ShowResetCredits` | 默认 `true` |
+| `AlwaysShowResetCredits` | 默认 `false`，开启查询时设为 `true` 可始终显示卡片 |
 | `ForegroundRefreshSeconds` | 30 至 `RefreshSeconds` 秒，默认 30 |
 | `RefreshSeconds` | 30–900 秒，默认 60 |
 | `MinimizedRefreshSeconds` | 60–3600 秒，默认 300 |

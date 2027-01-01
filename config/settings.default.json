@@ -11,6 +11,7 @@
   "ForegroundRefreshSeconds": 30,
   "MinimizedRefreshSeconds": 300,
   "ShowResetCredits": true,
+  "AlwaysShowResetCredits": false,
   "ResetCreditsSeconds": 900,
   "DiagnosticsEnabled": false,
   "DiagnosticRetentionDays": 7,

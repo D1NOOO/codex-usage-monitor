@@ -69,7 +69,7 @@ internal static class SettingsDpiTransition
         ((NumericUpDown)type.GetField("fontSize", PrivateInstance).GetValue(form)).Value = 18;
         ((ComboBox)type.GetField("fontFamily", PrivateInstance).GetValue(form)).Text = "Segoe UI";
         ((RadioButton)type.GetField("twoLinesRadio", PrivateInstance).GetValue(form)).Checked = true;
-        ((CheckBox)type.GetField("showResetCredits", PrivateInstance).GetValue(form)).Checked = false;
+        ((ComboBox)type.GetField("creditDisplay", PrivateInstance).GetValue(form)).SelectedIndex = 2;
     }
 
     private static void VerifySettings(Form form)
@@ -79,7 +79,7 @@ internal static class SettingsDpiTransition
         Check(((NumericUpDown)type.GetField("fontSize", PrivateInstance).GetValue(form)).Value == 18, "DPI transition changed font size");
         Check(((ComboBox)type.GetField("fontFamily", PrivateInstance).GetValue(form)).Text == "Segoe UI", "DPI transition changed selected font");
         Check(((RadioButton)type.GetField("twoLinesRadio", PrivateInstance).GetValue(form)).Checked, "DPI transition changed display lines");
-        Check(!((CheckBox)type.GetField("showResetCredits", PrivateInstance).GetValue(form)).Checked, "DPI transition changed credits toggle");
+        Check(((ComboBox)type.GetField("creditDisplay", PrivateInstance).GetValue(form)).SelectedIndex == 2, "DPI transition changed credits toggle");
     }
 
     private sealed class Geometry

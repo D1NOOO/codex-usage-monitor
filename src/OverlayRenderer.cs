@@ -148,7 +148,7 @@ namespace CodexRateMonitorNative
         public static Bitmap CreateBitmap(MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, string status, int dpi)
         {
-            bool showCredits = settings.ShowResetCredits;
+            bool showCredits = CreditsFreshness.ShowCard(settings, credits);
             Size size = GetSnapshotPixelSize(settings, snapshot, showCredits, dpi);
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
             try
@@ -165,7 +165,7 @@ namespace CodexRateMonitorNative
 
         private bool ShowCreditsBadge
         {
-            get { return settings.ShowResetCredits; }
+            get { return CreditsFreshness.ShowCard(settings, resetCredits); }
         }
 
         public static void Paint(Graphics graphics, MonitorSettings settings,

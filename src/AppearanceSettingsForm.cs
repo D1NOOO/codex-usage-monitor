@@ -29,7 +29,7 @@ namespace CodexRateMonitorNative
         private readonly RadioButton attachModeRadio;
         private readonly RadioButton oneLineRadio;
         private readonly RadioButton twoLinesRadio;
-        private readonly CheckBox showResetCredits;
+        private readonly ComboBox creditDisplay;
         private readonly ComboBox usagePanels;
         private readonly ComboBox language;
         private GroupBox positionGroup;
@@ -155,16 +155,24 @@ namespace CodexRateMonitorNative
             attachModeRadio.AutoSize = true;
             attachModeRadio.Margin = new Padding(0, 2, 0, 0);
             attachModeRadio.CheckedChanged += ControlChanged;
-            showResetCredits = new CheckBox();
-            showResetCredits.Text = I18n.T("ShowResetCredits");
-            showResetCredits.AutoSize = true;
-            showResetCredits.Margin = new Padding(22, 2, 0, 0);
-            showResetCredits.CheckedChanged += ControlChanged;
+            var creditLabel = new Label();
+            creditLabel.Text = I18n.T("ShowResetCredits");
+            creditLabel.AutoSize = true;
+            creditLabel.Margin = new Padding(8, 4, 0, 0);
+            creditDisplay = new ComboBox();
+            creditDisplay.DropDownStyle = ComboBoxStyle.DropDownList;
+            creditDisplay.AccessibleName = creditLabel.Text;
+            creditDisplay.Width = 170;
+            creditDisplay.Margin = new Padding(4, 1, 0, 0);
+            creditDisplay.Items.Add(I18n.T("AutoRecommended"));
+            creditDisplay.Items.Add(I18n.T("CreditsAlways"));
+            creditDisplay.Items.Add(I18n.T("CreditsOff"));
+            creditDisplay.SelectedIndexChanged += ControlChanged;
             usagePanels = new ComboBox();
             usagePanels.DropDownStyle = ComboBoxStyle.DropDownList;
-            usagePanels.Width = 190;
+            usagePanels.Width = creditDisplay.Width;
             usagePanels.Margin = new Padding(4, 1, 0, 0);
-            usagePanels.Items.Add(I18n.T("UsagePanelsAuto"));
+            usagePanels.Items.Add(I18n.T("AutoRecommended"));
             usagePanels.Items.Add(I18n.T("UsagePanelsAll"));
             usagePanels.Items.Add(I18n.T("UsagePanelsWeekly"));
             usagePanels.SelectedIndexChanged += ControlChanged;
@@ -174,7 +182,6 @@ namespace CodexRateMonitorNative
             usagePanelsLabel.Margin = new Padding(4, 4, 0, 0);
             modePanel.Controls.Add(desktopModeRadio);
             modePanel.Controls.Add(attachModeRadio);
-            modePanel.Controls.Add(showResetCredits);
             var usagePanelRow = new SettingsFlowPanel();
             usagePanelRow.Dock = DockStyle.Top;
             usagePanelRow.AutoSize = true;
@@ -183,6 +190,8 @@ namespace CodexRateMonitorNative
             usagePanelRow.Margin = Padding.Empty;
             usagePanelRow.Controls.Add(usagePanelsLabel);
             usagePanelRow.Controls.Add(usagePanels);
+            usagePanelRow.Controls.Add(creditLabel);
+            usagePanelRow.Controls.Add(creditDisplay);
             var modeContent = new TableLayoutPanel();
             modeContent.Dock = DockStyle.Top;
             modeContent.AutoSize = true;
@@ -744,7 +753,7 @@ namespace CodexRateMonitorNative
                 showUsed.Checked = !UsageDisplayTools.IsRemaining(working.UsageDisplay);
                 desktopModeRadio.Checked = working.OverlayMode == "desktop";
                 attachModeRadio.Checked = working.OverlayMode == "attach";
-                showResetCredits.Checked = working.ShowResetCredits;
+                creditDisplay.SelectedIndex = !working.ShowResetCredits ? 2 : working.AlwaysShowResetCredits ? 1 : 0;
                 usagePanels.SelectedIndex = working.UsagePanels == "weekly" ? 2 : working.UsagePanels == "all" ? 1 : 0;
                 string languageCode = I18n.NormalizeSetting(working.Language);
                 for (int i = 0; i < language.Items.Count; i++)
@@ -829,7 +838,8 @@ namespace CodexRateMonitorNative
             working.SelectPlacement(desktopModeRadio.Checked ? "desktop" : "attach",
                 bottomPosition.Checked ? "bottom-right" : "top");
             working.UsageDisplay = showUsed.Checked ? "used" : "remaining";
-            working.ShowResetCredits = showResetCredits.Checked;
+            working.ShowResetCredits = creditDisplay.SelectedIndex != 2;
+            working.AlwaysShowResetCredits = creditDisplay.SelectedIndex == 1;
             working.UsagePanels = usagePanels.SelectedIndex == 2 ? "weekly" : usagePanels.SelectedIndex == 1 ? "all" : "auto";
             var selectedLanguage = language.SelectedItem as LanguageOption;
             working.Language = selectedLanguage == null ? "auto" : selectedLanguage.Code;

@@ -23,7 +23,7 @@ A lightweight Windows tray app for Codex quota, reset times and reset credits, w
 Requires Windows 10/11 with .NET Framework 4.8 and a ChatGPT-account login through ChatGPT desktop, Codex App or Codex CLI. API-key login does not provide subscription quotas.
 
 1. Download `CodexRateMonitor-VERSION-windows-x64.zip` from [Releases](https://github.com/D1NOOO/codex-usage-monitor/releases). Use `SHA256SUMS.txt` to verify the archive.
-2. Extract to a stable folder and run `CodexRateMonitor.exe`.
+2. Extract to a stable folder and run `CodexRateMonitor.exe`. The monitor checks usage immediately, even with ChatGPT and Codex closed. It can use the Codex Store package or an installed Codex CLI.
 3. Right-click the tray icon for commands, or double-click it for appearance settings. Check the `^` overflow if the icon is hidden.
 
 Release executables are unsigned; Windows SmartScreen may display an unknown-publisher prompt.
@@ -46,7 +46,9 @@ Multiple rows:
 
 ![Multi-row overlay](docs/overlay-multirow-credits-zh-cn.png)
 
-The reset-credit bar follows the Remaining / Used setting, showing the remaining / elapsed lifetime of the earliest-expiring credit. Its color reflects remaining lifetime: warning at 40% or less, danger at 15% or less. Text keeps its normal colors, and the card background changes within 3 days of expiry. The credit card hides when no credits are available.
+Reset credits default to **Auto (recommended)**. Upgrades map the old checked box to Auto and an unchecked box to Off. A zero balance hides the card while background checks and the tray count remain active. **Always show** reserves space for the card. **Off (no checks)** hides it and stops checks. After a failed check, the last valid count dims and the tray shows the cache age.
+
+The bar shows the remaining or elapsed lifetime of the earliest-expiring credit, following the Remaining / Used setting. It switches to the warning color at 40% remaining and the danger color at 15%. The card background also changes in the last 3 days before expiry.
 
 ### Tray summary
 
@@ -79,6 +81,7 @@ Most options are available in appearance settings. See the [default settings](ht
 | `UsagePanels` | `auto` (default) / `all` / `weekly` |
 | `DisplayLines` | `1` / `2`; bottom-right attachment defaults to `2`, with manual override |
 | `ShowResetCredits` | `true` by default |
+| `AlwaysShowResetCredits` | Defaults to `false`. Set to `true` to keep the card visible while checks are enabled. |
 | `ForegroundRefreshSeconds` | 30 to `RefreshSeconds` seconds; default 30 |
 | `RefreshSeconds` | 30–900 seconds; default 60 |
 | `MinimizedRefreshSeconds` | 60–3600 seconds; default 300 |
